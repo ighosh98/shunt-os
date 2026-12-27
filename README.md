@@ -23,6 +23,10 @@ shunt-os/
 ├── gemini-extension.json     # Gemini CLI extension manifest
 ├── .claude-plugin/
 │   └── plugin.json           # Claude Code plugin manifest
+├── .codex-plugin/
+│   └── plugin.json           # Codex plugin manifest
+├── .antigravity-plugin/
+│   └── plugin.json           # Antigravity (AGY) plugin manifest
 ├── hooks/
 │   ├── hooks.json            # Claude Code PreToolUse hook registration
 │   ├── check-file-size       # Universal file-read size gate

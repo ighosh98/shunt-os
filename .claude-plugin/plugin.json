@@ -2,12 +2,15 @@
   "name": "shunt-os",
   "displayName": "shunt-os",
   "version": "0.1.0",
-  "description": "Ecosystem-agnostic token-saving plugin for Antigravity (AGY), Gemini CLI, and Claude Code. Blocks large file reads and delegates them (plus boilerplate generation) to a pluggable cheaper/secondary model.",
+  "description": "Ecosystem-agnostic plugin for Codex, Claude Code, Antigravity (AGY), and Gemini CLI focused on token savings and code interpretability for human reviewers. Enforces file-size limits and delegates reading, boilerplate generation, and style-guide reviews (using bundled Google Markdown style guides) to a pluggable worker backend.",
   "license": "Apache-2.0",
   "keywords": [
     "token-optimization",
+    "interpretability",
+    "code-quality",
     "model-routing",
     "delegation",
+    "codex",
     "agy",
     "gemini",
     "claude"
