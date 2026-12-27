@@ -1,0 +1,30 @@
+{
+  "shunt-os-file-size": {
+    "PreToolUse": [
+      {
+        "matcher": "read_file|view_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ./hooks/check-file-size",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "shunt-os-bash-read": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ./hooks/check-bash-read",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

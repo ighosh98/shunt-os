@@ -1,0 +1,53 @@
+#!/bin/bash
+# Ecosystem-agnostic PreToolUse hook: block full-file reads on large files
+# and redirect to the bulk-reader skill.
+#
+# Supports:
+#   - Antigravity / Gemini (hookEventName + toolCall.args.Path/StartLine/EndLine)
+#     -> responds with {"decision": "allow"} or {"decision": "deny", "reason": "..."}
+#   - Claude Code (tool_input.file_path/offset/limit)
+#     -> responds with {"decision": "allow"} or {"decision": "block", "reason": "..."}
+
+MIN_LINES="${SHUNT_OS_MIN_LINES:-350}"
+case "$MIN_LINES" in ''|*[!0-9]*) MIN_LINES=350 ;; esac
+
+input=$(cat)
+
+# Detect payload dialect
+is_agy=$(printf '%s' "$input" | jq -r 'if (.toolCall != null or .hookEventName != null) then "yes" else "no" end' 2>/dev/null)
+
+if [ "$is_agy" = "yes" ]; then
+  deny_decision="deny"
+  file_path=$(printf '%s' "$input" | jq -r '.toolCall.args.Path // .toolCall.args.AbsolutePath // .toolCall.args.file_path // empty')
+  start_line=$(printf '%s' "$input" | jq -r '.toolCall.args.StartLine // .toolCall.args.offset // empty')
+  end_line=$(printf '%s' "$input" | jq -r '.toolCall.args.EndLine // .toolCall.args.limit // empty')
+else
+  deny_decision="block"
+  file_path=$(printf '%s' "$input" | jq -r '.tool_input.file_path // empty')
+  start_line=$(printf '%s' "$input" | jq -r '.tool_input.offset // empty')
+  end_line=$(printf '%s' "$input" | jq -r '.tool_input.limit // empty')
+fi
+
+# Allow targeted reads (line range / offset / limit set)
+if [ -n "$start_line" ] || [ -n "$end_line" ]; then
+  echo '{"decision": "allow"}'
+  exit 0
+fi
+
+# Allow if path is empty or file does not exist
+if [ -z "$file_path" ] || [ ! -f "$file_path" ]; then
+  echo '{"decision": "allow"}'
+  exit 0
+fi
+
+# Allow small files
+lines=$(wc -l < "$file_path" 2>/dev/null | tr -d ' ' || echo "0")
+if [ "$lines" -le "$MIN_LINES" ]; then
+  echo '{"decision": "allow"}'
+  exit 0
+fi
+
+jq -n \
+  --arg decision "$deny_decision" \
+  --arg reason "File is ${lines} lines (threshold: ${MIN_LINES}). Use the bulk-reader skill to delegate this read to your configured worker backend instead of reading it directly. If you need exact content for editing, re-read with a line range (StartLine/EndLine or offset/limit) for just the section you need." \
+  '{decision: $decision, reason: $reason}'

@@ -1,0 +1,55 @@
+#!/bin/bash
+# Ecosystem-agnostic PreToolUse hook: block shell commands that dump large files
+# into context (cat/head/tail/less/more) and redirect to the bulk-reader skill.
+#
+# Supports:
+#   - Antigravity / Gemini (toolCall.args.CommandLine) -> "deny"
+#   - Claude Code (tool_input.command) -> "block"
+
+MIN_LINES="${SHUNT_OS_MIN_LINES:-350}"
+case "$MIN_LINES" in ''|*[!0-9]*) MIN_LINES=350 ;; esac
+
+input=$(cat)
+
+is_agy=$(printf '%s' "$input" | jq -r 'if (.toolCall != null or .hookEventName != null) then "yes" else "no" end' 2>/dev/null)
+
+if [ "$is_agy" = "yes" ]; then
+  deny_decision="deny"
+  command=$(printf '%s' "$input" | jq -r '.toolCall.args.CommandLine // .toolCall.args.command // empty')
+else
+  deny_decision="block"
+  command=$(printf '%s' "$input" | jq -r '.tool_input.command // empty')
+fi
+
+[ -z "$command" ] && { echo '{"decision": "allow"}'; exit 0; }
+
+# Skip piped commands (cat file | grep) — targeted reads
+printf '%s' "$command" | grep -qE '\|' && { echo '{"decision": "allow"}'; exit 0; }
+
+# Skip redirections (cat file > out) — not reading into context
+printf '%s' "$command" | grep -qE '>' && { echo '{"decision": "allow"}'; exit 0; }
+
+# Extract file path from read commands, stripping flags
+file_path=""
+if printf '%s' "$command" | grep -qE '^(cat|head|tail|less|more) '; then
+  args=$(printf '%s' "$command" | sed -E 's/^(cat|head|tail|less|more) +//')
+  for arg in $args; do
+    case "$arg" in
+      -*) continue ;;
+      *)  file_path=$(printf '%s' "$arg" | tr -d '"'"'"); break ;;
+    esac
+  done
+fi
+
+[ -z "$file_path" ] && { echo '{"decision": "allow"}'; exit 0; }
+[ ! -f "$file_path" ] && { echo '{"decision": "allow"}'; exit 0; }
+
+lines=$(wc -l < "$file_path" 2>/dev/null | tr -d ' ' || echo "0")
+if [ "$lines" -gt "$MIN_LINES" ]; then
+  jq -n \
+    --arg decision "$deny_decision" \
+    --arg reason "File is ${lines} lines (threshold: ${MIN_LINES}). Use the bulk-reader skill to delegate this read to your configured worker backend instead of cat/head/tail." \
+    '{decision: $decision, reason: $reason}'
+else
+  echo '{"decision": "allow"}'
+fi

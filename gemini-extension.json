@@ -1,0 +1,5 @@
+{
+  "name": "shunt-os",
+  "version": "0.1.0",
+  "description": "Ecosystem-agnostic token-saving plugin that delegates large file reads and boilerplate generation to a configurable worker backend."
+}

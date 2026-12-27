@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Compact Google Markdown style guides for low-token LLM consumption.
+
+Strips HTML/Jekyll/Kramdown rendering noise (comments, <style>, <a id>,
+<div class="numbered">, TOC blocks, Liquid tags, excessive blank lines) and
+optionally elides verbose non-normative subsections (Definition, Pros, Cons)
+as suggested in google/styleguide#970.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+
+ELIDED_HEADING_RE = re.compile(
+    r"^(#{2,6})\s+(?:\d+(?:\.\d+)*\s+)?(definition|pros|cons|background)\s*$",
+    re.IGNORECASE,
+)
+ANY_HEADING_RE = re.compile(r"^(#{1,6})\s+")
+FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+
+
+def strip_markup_noise(text: str) -> str:
+    # Remove <style>...</style> blocks
+    text = re.sub(r"<style\b[^>]*>.*?</style>", "", text, flags=re.DOTALL | re.IGNORECASE)
+    # Remove HTML comments (including multi-line mdformat / Liquid notes)
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
+    # Remove Liquid raw/endraw tags if left outside comments
+    text = re.sub(r"\{%-?\s*(?:end)?raw\s*-?%\}", "", text)
+    # Remove standalone anchor/layout tags used by Jekyll/gh-pages
+    text = re.sub(r"^\s*<a\s+(?:id|name)=[^>]*>\s*</a>\s*$", "", text, flags=re.MULTILINE | re.IGNORECASE)
+    text = re.sub(r'^\s*<div\s+class="numbered"\s*>\s*</div>\s*$', "", text, flags=re.MULTILINE | re.IGNORECASE)
+    # Remove Kramdown TOC blocks (* TOC \n {:toc})
+    text = re.sub(r"^\s*[*-]\s+TOC\s*\n\s*\{:toc\}\s*$", "", text, flags=re.MULTILINE | re.IGNORECASE)
+    # Remove inline {: #anchor } or {: .class } Kramdown attribute lines
+    text = re.sub(r"^\s*\{:[^}]+\}\s*$", "", text, flags=re.MULTILINE)
+    # Collapse 3+ consecutive newlines into 2
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip() + "\n"
+
+
+def elide_non_normative_sections(text: str) -> str:
+    """Drop Definition / Pros / Cons / Background subsections outside code fences."""
+    out: list[str] = []
+    skip_level: int | None = None
+    in_fence = False
+    fence_marker = ""
+
+    for line in text.splitlines():
+        fence_match = FENCE_RE.match(line)
+        if fence_match:
+            marker = fence_match.group(1)
+            if not in_fence:
+                in_fence = True
+                fence_marker = marker[0] * len(marker)
+            elif marker.startswith(fence_marker[0]) and len(marker) >= len(fence_marker):
+                in_fence = False
+                fence_marker = ""
+            if skip_level is None:
+                out.append(line)
+            continue
+
+        if not in_fence:
+            heading_match = ANY_HEADING_RE.match(line)
+            if heading_match:
+                level = len(heading_match.group(1))
+                if skip_level is not None and level <= skip_level:
+                    skip_level = None
+                if ELIDED_HEADING_RE.match(line):
+                    skip_level = level
+                    continue
+
+        if skip_level is None:
+            out.append(line)
+
+    result = "\n".join(out)
+    result = re.sub(r"\n{3,}", "\n\n", result)
+    return result.strip() + "\n"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Compact a Google Markdown style guide for low-token LLM reviews."
+    )
+    parser.add_argument(
+        "path",
+        nargs="?",
+        default="-",
+        help="Input markdown file path (default: stdin).",
+    )
+    parser.add_argument(
+        "--keep-prose",
+        action="store_true",
+        help="Strip HTML/Jekyll noise only; keep Definition/Pros/Cons/Background sections.",
+    )
+    parser.add_argument(
+        "--stats",
+        action="store_true",
+        help="Print token reduction stats to stderr.",
+    )
+    args = parser.parse_args()
+
+    if args.path == "-":
+        raw = sys.stdin.read()
+    else:
+        with open(args.path, encoding="utf-8") as fh:
+            raw = fh.read()
+
+    compacted = strip_markup_noise(raw)
+    if not args.keep_prose:
+        compacted = elide_non_normative_sections(compacted)
+
+    sys.stdout.write(compacted)
+
+    if args.stats:
+        raw_chars = len(raw)
+        out_chars = len(compacted)
+        raw_tok = raw_chars // 4
+        out_tok = out_chars // 4
+        pct = (1 - (out_chars / raw_chars)) * 100 if raw_chars else 0.0
+        print(
+            f"[styleguide-compact: ~{raw_tok} -> ~{out_tok} tokens ({pct:.1f}% smaller)]",
+            file=sys.stderr,
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
