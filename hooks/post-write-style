@@ -1,0 +1,78 @@
+#!/bin/bash
+# Universal PostToolUse hook: run zero-token deterministic style-check (--fix)
+# whenever the primary agent writes or edits a supported source file directly.
+# Set SHUNT_OS_POST_WRITE_LINT=0 to disable.
+
+if [[ "${SHUNT_OS_POST_WRITE_LINT:-1}" == "0" ]]; then
+  echo '{}'
+  exit 0
+fi
+
+HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT_DIR="$(cd "${HOOK_DIR}/.." && pwd)"
+
+. "${ROOT_DIR}/scripts/lib/delegate.sh"
+. "${ROOT_DIR}/scripts/lib/styleguide.sh"
+
+input=$(cat)
+
+jq_agy='if (.toolCall != null or .hookEventName != null) '
+jq_agy+='then "yes" else "no" end'
+is_agy=$(printf '%s' "${input}" | jq -r "${jq_agy}" 2>/dev/null)
+
+if [[ "${is_agy}" == "yes" ]]; then
+  tool_err=$(printf '%s' "${input}" | jq -r '.error // empty')
+  if [[ -n "${tool_err}" ]]; then
+    echo '{}'
+    exit 0
+  fi
+  jq_art='if .toolCall.args.ArtifactMetadata != null then "yes" else "no" end'
+  has_art=$(printf '%s' "${input}" | jq -r "${jq_art}")
+  if [[ "${has_art}" == "yes" ]]; then
+    echo '{}'
+    exit 0
+  fi
+  jq_path='.toolCall.args.Path // .toolCall.args.AbsolutePath // '
+  jq_path+='.toolCall.args.file_path // empty'
+  file_path=$(printf '%s' "${input}" | jq -r "${jq_path}")
+else
+  file_path=$(printf '%s' "${input}" | jq -r '.tool_input.file_path // empty')
+fi
+
+if [[ -z "${file_path}" || ! -f "${file_path}" ]]; then
+  echo '{}'
+  exit 0
+fi
+
+base_name=$(basename "${file_path}")
+case "${base_name}" in
+  *.*) ext="${base_name##*.}" ;;
+  *)
+    echo '{}'
+    exit 0
+    ;;
+esac
+
+lang=$(shunt_os_normalize_lang "${ext}")
+if [[ -z "${lang}" ]]; then
+  echo '{}'
+  exit 0
+fi
+
+violations=$(
+  bash "${ROOT_DIR}/scripts/style-check" \
+    --fix --lang "${lang}" --paths "${file_path}" 2>/dev/null
+) && {
+  echo '{}'
+  exit 0
+}
+
+hdr="File updated and auto-formatted, but deterministic Google Style "
+hdr+="(${lang}) violations remain — fix them before finishing:"
+msg=$(printf '%s\n%s' "${hdr}" "${violations}")
+
+if [[ "${is_agy}" == "yes" ]]; then
+  jq -n --arg overwriteResult "${msg}" '{overwriteResult: $overwriteResult}'
+else
+  jq -n --arg reason "${msg}" '{decision: "block", reason: $reason}'
+fi

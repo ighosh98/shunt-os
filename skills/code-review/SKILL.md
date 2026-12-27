@@ -1,30 +1,45 @@
 ---
 name: code-review
-description: "Review code against Google's official Markdown style guides (google/styleguide gh-pages) via a secondary worker backend. Only the matching language guide is fetched, compacted (HTML/Jekyll noise + non-normative Definition/Pros/Cons elided), and offloaded so zero style guide tokens enter the primary context."
+description: "Review code against Google's official style guides using a two-stage pipeline: Stage 1 runs deterministic per-language AST/linter/formatter checks (tooling/<lang>/, zero tokens), and Stage 2 delegates semantic review against bundled Google Markdown style guides (styleguides/) to a worker backend."
 ---
 
-Run the bundled `code-review` script (using `${PLUGIN_ROOT}` in Antigravity/Gemini, `${CLAUDE_PLUGIN_ROOT}` in Claude Code, or the plugin directory path):
+# Code Review
+
+Run the bundled `code-review` or `style-check` script (using `${PLUGIN_ROOT}`
+in Antigravity/Gemini, `${CLAUDE_PLUGIN_ROOT}` in Claude Code, or the plugin
+directory path):
 
 ```bash
-# Auto-detect language from file extension, fetch & cache Google's .md guide, compact it, and review
-"${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-.}}"/scripts/code-review --paths <file1> [<file2> ...]
+# Full two-stage review: deterministic checks (0 tokens) + worker review
+"${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-.}}"/scripts/code-review \
+  --paths <file1> [<file2> ...]
 
-# Override language explicitly (run --list-langs to see all 19 supported Markdown guides)
-"${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-.}}"/scripts/code-review --lang python --paths src/a.py src/b.py
+# Pure deterministic check (0 LLM calls, 0 tokens)
+"${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-.}}"/scripts/code-review \
+  --deterministic-only --paths <file1> [<file2> ...]
 
-# Refresh cached guide from google/styleguide gh-pages
-"${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-.}}"/scripts/code-review --refresh --paths src/a.py
+# Run style-check directly with --fix auto-formatting
+"${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-.}}"/scripts/style-check \
+  --fix --paths <file1> [<file2> ...]
 
-# Use a local/custom markdown guide offline
-"${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-.}}"/scripts/code-review --guide-file ./style.md --paths src/a.py
+# Inspect active deterministic engines & optional external linters per language
+"${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-.}}"/scripts/style-check --doctor
 
-# List all supported languages and their upstream Google Markdown files
+# List all 19 supported languages and their bundled Google Markdown guides
 "${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-.}}"/scripts/code-review --list-langs
 ```
 
-Why this is token-efficient:
-- Uses Google's canonical `.md` guides from `google/styleguide` (`gh-pages`, migrated in issue #970), pre-compacted and **bundled inside `styleguides/`** — zero internet calls at runtime. Run `scripts/update-styleguides` (or pass `--refresh`) only when you want to re-sync from upstream.
-- Strips rendering noise (`<!-- ... -->`, `<style>`, `<a id>`, `<div class="numbered">`, TOC blocks) and elides non-normative `Definition` / `Pros` / `Cons` / `Background` sections via `scripts/styleguide-compact` (`--keep-prose` or `--raw-guide` to disable).
-- Sends both the compacted guide and numbered target files to the configured worker backend — only concise `<file>:<line> — [rule] issue → fix` bullets return to your context.
+Why this is both deterministic and token-efficient:
 
-Prefer local repository conventions if a rule conflicts with existing code, and mention the divergence.
+- **Stage 1 (`tooling/<lang>/`)** runs deterministic checks per file first at
+  **zero token cost**: official Google configs (`pylintrc`, `gts`
+  `.prettierrc.json`, `clang-format` Google style, `ruff.toml`, `shfmt`,
+  `xmllint`, `verible`) when installed, plus built-in zero-dependency Python
+  `ast`/structural checkers that always run out of the box.
+- **Stage 2 (`styleguides/`)** uses pre-compacted canonical `.md` guides from
+  `google/styleguide` (`gh-pages`, issue #970) bundled locally — zero internet
+  calls at runtime — and passes `<deterministic_findings>` to the worker so it
+  focuses on semantic/design rules without repeating linter output.
+
+Prefer local repository conventions if a rule conflicts with existing code, and
+mention the divergence.

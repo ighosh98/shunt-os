@@ -1,39 +1,42 @@
 #!/bin/bash
 # Fetch and compact all supported Google Markdown style guides from
 # google/styleguide (gh-pages) into this repository's styleguides/ directory.
-#
-# Usage:
-#   ./scripts/update-styleguides [--keep-prose]
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-OUT_DIR="${SHUNT_OS_STYLEGUIDE_DIR:-$ROOT_DIR/styleguides}"
-BASE_URL="${SHUNT_OS_STYLEGUIDE_BASE_URL:-https://raw.githubusercontent.com/google/styleguide/gh-pages}"
+ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+OUT_DIR="${SHUNT_OS_STYLEGUIDE_DIR:-${ROOT_DIR}/styleguides}"
+DEFAULT_URL="https://raw.githubusercontent.com/google/styleguide/gh-pages"
+BASE_URL="${SHUNT_OS_STYLEGUIDE_BASE_URL:-${DEFAULT_URL}}"
 
-. "$SCRIPT_DIR/lib/delegate.sh"
-. "$SCRIPT_DIR/lib/styleguide.sh"
+. "${SCRIPT_DIR}/lib/delegate.sh"
+. "${SCRIPT_DIR}/lib/styleguide.sh"
 
-compact_args=(--stats)
+keep_prose=0
 for arg in "$@"; do
-  if [ "$arg" = "--keep-prose" ]; then
-    compact_args+=(--keep-prose)
+  if [[ "${arg}" == "--keep-prose" ]]; then
+    keep_prose=1
   fi
 done
 
-mkdir -p "$OUT_DIR"
+mkdir -p "${OUT_DIR}"
 
 shunt_os_list_styleguide_langs | while read -r lang rel_path; do
-  [ -n "$lang" ] || continue
-  dest="$OUT_DIR/$rel_path"
-  mkdir -p "$(dirname "$dest")"
-  url="$BASE_URL/$rel_path"
-  echo "[$lang] $rel_path" >&2
-  tmp="$dest.tmp"
-  curl -fsSL "$url" -o "$tmp"
-  python3 "$SCRIPT_DIR/styleguide-compact" "${compact_args[@]}" "$tmp" > "$dest"
-  rm -f "$tmp"
+  [[ -n "${lang}" ]] || continue
+  dest="${OUT_DIR}/${rel_path}"
+  mkdir -p "$(dirname "${dest}")"
+  url="${BASE_URL}/${rel_path}"
+  echo "[${lang}] ${rel_path}" >&2
+  tmp="${dest}.tmp"
+  curl -fsSL "${url}" -o "${tmp}"
+  if [[ "${keep_prose}" -eq 1 ]]; then
+    python3 "${SCRIPT_DIR}/styleguide-compact" --stats --keep-prose "${tmp}" \
+      > "${dest}"
+  else
+    python3 "${SCRIPT_DIR}/styleguide-compact" --stats "${tmp}" > "${dest}"
+  fi
+  rm -f "${tmp}"
 done
 
-echo "Done. Bundled guides written to $OUT_DIR" >&2
+echo "Done. Bundled guides written to ${OUT_DIR}" >&2

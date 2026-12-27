@@ -1,54 +1,68 @@
 #!/bin/bash
-# Ecosystem-agnostic PreToolUse hook: block shell commands that dump large files
-# into context (cat/head/tail/less/more) and redirect to the bulk-reader skill.
-#
-# Supports:
-#   - Antigravity / Gemini (toolCall.args.CommandLine) -> "deny"
-#   - Claude Code (tool_input.command) -> "block"
+# Ecosystem-agnostic PreToolUse hook: block shell commands that dump large
+# files into context (cat/head/tail/less/more) and redirect to bulk-reader.
 
 MIN_LINES="${SHUNT_OS_MIN_LINES:-350}"
-case "$MIN_LINES" in ''|*[!0-9]*) MIN_LINES=350 ;; esac
+case "${MIN_LINES}" in
+  '' | *[!0-9]*) MIN_LINES=350 ;;
+esac
 
 input=$(cat)
 
-is_agy=$(printf '%s' "$input" | jq -r 'if (.toolCall != null or .hookEventName != null) then "yes" else "no" end' 2>/dev/null)
+jq_agy='if (.toolCall != null or .hookEventName != null) '
+jq_agy+='then "yes" else "no" end'
+is_agy=$(printf '%s' "${input}" | jq -r "${jq_agy}" 2>/dev/null)
 
-if [ "$is_agy" = "yes" ]; then
+if [[ "${is_agy}" == "yes" ]]; then
   deny_decision="deny"
-  command=$(printf '%s' "$input" | jq -r '.toolCall.args.CommandLine // .toolCall.args.command // empty')
+  jq_cmd='.toolCall.args.CommandLine // .toolCall.args.command // empty'
+  command_str=$(printf '%s' "${input}" | jq -r "${jq_cmd}")
 else
   deny_decision="block"
-  command=$(printf '%s' "$input" | jq -r '.tool_input.command // empty')
+  command_str=$(printf '%s' "${input}" | jq -r '.tool_input.command // empty')
 fi
 
-[ -z "$command" ] && { echo '{"decision": "allow"}'; exit 0; }
+if [[ -z "${command_str}" ]]; then
+  echo '{"decision": "allow"}'
+  exit 0
+fi
 
-# Skip piped commands (cat file | grep) — targeted reads
-printf '%s' "$command" | grep -qE '\|' && { echo '{"decision": "allow"}'; exit 0; }
+# Skip piped commands (cat file | grep) and redirections (cat file > out).
+if printf '%s' "${command_str}" | grep -qE '[|>]'; then
+  echo '{"decision": "allow"}'
+  exit 0
+fi
 
-# Skip redirections (cat file > out) — not reading into context
-printf '%s' "$command" | grep -qE '>' && { echo '{"decision": "allow"}'; exit 0; }
-
-# Extract file path from read commands, stripping flags
+# Extract file path from read commands, stripping flags.
 file_path=""
-if printf '%s' "$command" | grep -qE '^(cat|head|tail|less|more) '; then
-  args=$(printf '%s' "$command" | sed -E 's/^(cat|head|tail|less|more) +//')
-  for arg in $args; do
-    case "$arg" in
+if printf '%s' "${command_str}" | grep -qE '^(cat|head|tail|less|more) '; then
+  args=$(
+    printf '%s' "${command_str}" \
+      | sed -E 's/^(cat|head|tail|less|more) +//'
+  )
+  for arg in ${args}; do
+    case "${arg}" in
       -*) continue ;;
-      *)  file_path=$(printf '%s' "$arg" | tr -d '"'"'"); break ;;
+      *)
+        file_path=$(printf '%s' "${arg}" | tr -d '"'"'")
+        break
+        ;;
     esac
   done
 fi
 
-[ -z "$file_path" ] && { echo '{"decision": "allow"}'; exit 0; }
-[ ! -f "$file_path" ] && { echo '{"decision": "allow"}'; exit 0; }
+if [[ -z "${file_path}" || ! -f "${file_path}" ]]; then
+  echo '{"decision": "allow"}'
+  exit 0
+fi
 
-lines=$(wc -l < "$file_path" 2>/dev/null | tr -d ' ' || echo "0")
-if [ "$lines" -gt "$MIN_LINES" ]; then
+lines=$(wc -l < "${file_path}" 2>/dev/null | tr -d ' ' || echo "0")
+if [[ "${lines}" -gt "${MIN_LINES}" ]]; then
+  reason="File is ${lines} lines (threshold: ${MIN_LINES}). Use the "
+  reason+="bulk-reader skill to delegate this read instead of cat/head/tail."
   jq -n \
-    --arg decision "$deny_decision" \
-    --arg reason "File is ${lines} lines (threshold: ${MIN_LINES}). Use the bulk-reader skill to delegate this read to your configured worker backend instead of cat/head/tail." \
+    --arg decision "${deny_decision}" \
+    --arg reason "${reason}" \
     '{decision: $decision, reason: $reason}'
 else
   echo '{"decision": "allow"}'

@@ -1,15 +1,10 @@
 #!/bin/bash
-# Delegate boilerplate generation to the configured worker backend,
-# optionally grounded in Google's official Markdown style guides.
-#
-# Usage:
-#   code-write --spec "write tests for UserService" --reference ref.test.ts [--target out.test.ts]
-#   code-write --spec "..." --reference ref.py --target out.py [--lang python | --guide-file ./style.md | --no-styleguide]
-#   code-write --spec "..." --reference ref.py [--refresh] [--keep-prose | --raw-guide]
+# Delegate boilerplate generation to the configured worker backend, grounded
+# in bundled Google Markdown style guides and verified deterministically.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-. "$SCRIPT_DIR/lib/delegate.sh"
-. "$SCRIPT_DIR/lib/styleguide.sh"
+. "${SCRIPT_DIR}/lib/delegate.sh"
+. "${SCRIPT_DIR}/lib/styleguide.sh"
 
 MODE_NAME="code-writer"
 
@@ -19,37 +14,76 @@ target=""
 lang=""
 guide_file=""
 no_styleguide=0
+no_deterministic=0
+retries="${SHUNT_OS_WRITE_RETRIES:-1}"
 refresh=0
 keep_prose=0
 raw_guide=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --spec)          spec="$2"; shift 2 ;;
-    --reference)     reference="$2"; shift 2 ;;
-    --target)        target="$2"; shift 2 ;;
-    --lang)          lang="$2"; shift 2 ;;
-    --guide-file)    guide_file="$2"; shift 2 ;;
-    --no-styleguide) no_styleguide=1; shift ;;
-    --refresh)       refresh=1; shift ;;
-    --keep-prose)    keep_prose=1; shift ;;
-    --raw-guide)     raw_guide=1; shift ;;
-    *)               shift ;;
+    --spec)
+      spec="$2"
+      shift 2
+      ;;
+    --reference)
+      reference="$2"
+      shift 2
+      ;;
+    --target)
+      target="$2"
+      shift 2
+      ;;
+    --lang)
+      lang="$2"
+      shift 2
+      ;;
+    --guide-file)
+      guide_file="$2"
+      shift 2
+      ;;
+    --no-styleguide)
+      no_styleguide=1
+      shift
+      ;;
+    --no-deterministic)
+      no_deterministic=1
+      shift
+      ;;
+    --retries)
+      retries="$2"
+      shift 2
+      ;;
+    --refresh)
+      refresh=1
+      shift
+      ;;
+    --keep-prose)
+      keep_prose=1
+      shift
+      ;;
+    --raw-guide)
+      raw_guide=1
+      shift
+      ;;
+    *)
+      shift
+      ;;
   esac
 done
 
-if [ -z "$spec" ]; then
+if [[ -z "${spec}" ]]; then
   echo "Error: --spec is required" >&2
   exit 1
 fi
 
-if [ -z "$reference" ]; then
-  echo "Error: --reference is required — pass a file whose patterns the output should match." >&2
+if [[ -z "${reference}" ]]; then
+  echo "Error: --reference is required — pass a pattern file to match." >&2
   exit 1
 fi
 
-if [ ! -f "$reference" ]; then
-  echo "Error: reference file not found: $reference" >&2
+if [[ ! -f "${reference}" ]]; then
+  echo "Error: reference file not found: ${reference}" >&2
   exit 1
 fi
 
@@ -57,35 +91,36 @@ shunt_os_preflight || exit 1
 shunt_os_tmpfile message_file || exit 1
 shunt_os_tmpfile answer_file || exit 1
 
-# Resolve and attach Google Markdown style guide unless --no-styleguide is set
 resolved_lang=""
 explicit_guide=0
 compact_guide=""
 source_guide=""
 
-if [ "$no_styleguide" -eq 0 ]; then
-  if [ -n "$guide_file" ]; then
+if [[ "${no_styleguide}" -eq 0 ]]; then
+  if [[ -n "${guide_file}" ]]; then
     explicit_guide=1
-  elif [ -n "$lang" ]; then
+  elif [[ -n "${lang}" ]]; then
     explicit_guide=1
-    resolved_lang=$(shunt_os_normalize_lang "$lang")
-    if [ -z "$resolved_lang" ]; then
-      echo "Error: unsupported language '$lang'. Run scripts/code-review --list-langs to see supported languages." >&2
+    resolved_lang=$(shunt_os_normalize_lang "${lang}")
+    if [[ -z "${resolved_lang}" ]]; then
+      echo "Error: unsupported language '${lang}'." >&2
       exit 1
     fi
   else
-    # Infer language from --target extension first, then --reference extension
-    hint="${target:-$reference}"
+    hint="${target:-${reference}}"
     ext="${hint##*.}"
-    resolved_lang=$(shunt_os_normalize_lang "$ext")
+    resolved_lang=$(shunt_os_normalize_lang "${ext}")
   fi
 
-  if [ -n "$guide_file" ] || [ -n "$resolved_lang" ]; then
-    if ! shunt_os_prepare_styleguide "$SCRIPT_DIR" "$resolved_lang" "$guide_file" "$refresh" "$keep_prose" "$raw_guide" compact_guide source_guide; then
-      if [ "$explicit_guide" -eq 1 ]; then
+  if [[ -n "${guide_file}" || -n "${resolved_lang}" ]]; then
+    if ! shunt_os_prepare_styleguide \
+      "${SCRIPT_DIR}" "${resolved_lang}" "${guide_file}" \
+      "${refresh}" "${keep_prose}" "${raw_guide}" \
+      compact_guide source_guide; then
+      if [[ "${explicit_guide}" -eq 1 ]]; then
         exit 1
       fi
-      echo "[shunt-os: warning — continuing without style guide (pass --no-styleguide to silence)]" >&2
+      echo "[shunt-os: warning — continuing without style guide]" >&2
       compact_guide=""
       resolved_lang=""
     fi
@@ -93,26 +128,82 @@ if [ "$no_styleguide" -eq 0 ]; then
 fi
 
 {
-  if [ -n "$compact_guide" ]; then
-    printf '<styleguide lang="%s" source="%s">\n' "${resolved_lang:-custom}" "$source_guide"
-    cat "$compact_guide"
+  if [[ -n "${compact_guide}" ]]; then
+    g_lang="${resolved_lang:-custom}"
+    printf '<styleguide lang="%s" source="%s">\n' "${g_lang}" "${source_guide}"
+    cat "${compact_guide}"
     printf '</styleguide>\n\n'
   fi
-  printf 'Spec: %s\n\nReference:\n' "$spec"
-  cat "$reference"
-} > "$message_file"
+  printf 'Spec: %s\n\nReference:\n' "${spec}"
+  cat "${reference}"
+} > "${message_file}"
 
-shunt_os_invoke "$MODE_NAME" "$message_file" > "$answer_file" || exit 1
+shunt_os_invoke "${MODE_NAME}" "${message_file}" > "${answer_file}" || exit 1
 
-# Strip markdown fences if the worker wrapped its output
-clean=$(sed '/^```/d' "$answer_file")
+clean=$(sed '/^```/d' "${answer_file}")
 
-if [ -n "$target" ]; then
-  printf '%s\n' "$clean" > "$target"
-  echo "Wrote $(wc -l < "$target" | tr -d ' ') lines to $target" >&2
-else
-  printf '%s\n' "$clean"
+hint_for_ext="${target:-${reference}}"
+stage_ext=""
+case "$(basename "${hint_for_ext}")" in
+  *.*) stage_ext=".${hint_for_ext##*.}" ;;
+esac
+stage_file="${answer_file}${stage_ext}"
+SHUNT_OS_TMPFILES+=("${stage_file}")
+printf '%s\n' "${clean}" > "${stage_file}"
+
+det_lang="${resolved_lang}"
+if [[ -z "${det_lang}" && -n "${stage_ext}" ]]; then
+  det_lang=$(shunt_os_normalize_lang "${stage_ext#.}")
 fi
 
-char_count=$(wc -c < "$message_file" | tr -d ' ')
-echo "[shunt-os: ~$((char_count / 4)) input tokens (offloaded to worker) | lang=${resolved_lang:-none} | backend=$(shunt_os_resolve_backend) | mode=$MODE_NAME]" >&2
+if [[ "${no_deterministic}" -eq 0 && -n "${det_lang}" ]]; then
+  attempt=0
+  while true; do
+    det_warnings=$(
+      bash "${SCRIPT_DIR}/style-check" \
+        --fix --lang "${det_lang}" --paths "${stage_file}"
+    ) && break
+    if [[ "${attempt}" -ge "${retries}" ]]; then
+      echo "[shunt-os: deterministic warnings after ${attempt} retry(s)]" >&2
+      printf '%s\n' "${det_warnings}" >&2
+      break
+    fi
+    attempt=$((attempt + 1))
+    echo "[shunt-os: running worker repair pass ${attempt}/${retries}]" >&2
+    shunt_os_tmpfile repair_msg || break
+    shunt_os_tmpfile repair_ans || break
+    {
+      if [[ -n "${compact_guide}" ]]; then
+        r_lang="${resolved_lang:-${det_lang}}"
+        printf '<styleguide lang="%s" source="%s">\n' \
+          "${r_lang}" "${source_guide}"
+        cat "${compact_guide}"
+        printf '</styleguide>\n\n'
+      fi
+      printf 'Spec: %s\n\n' "${spec}"
+      printf 'Fix every deterministic Google Style violation listed below. '
+      printf 'Output ONLY the corrected code.\n\n'
+      printf '<deterministic_violations>\n%s\n</deterministic_violations>\n\n' \
+        "${det_warnings}"
+      printf '<generated_code>\n'
+      cat "${stage_file}"
+      printf '</generated_code>\n'
+    } > "${repair_msg}"
+    shunt_os_invoke "${MODE_NAME}" "${repair_msg}" > "${repair_ans}" || break
+    sed '/^```/d' "${repair_ans}" > "${stage_file}"
+  done
+fi
+
+if [[ -n "${target}" ]]; then
+  cp "${stage_file}" "${target}"
+  line_count=$(wc -l < "${target}" | tr -d ' ')
+  echo "Wrote ${line_count} lines to ${target}" >&2
+else
+  cat "${stage_file}"
+fi
+
+char_count=$(wc -c < "${message_file}" | tr -d ' ')
+backend=$(shunt_os_resolve_backend)
+tok=$((char_count / 4))
+l_tag="${resolved_lang:-none}"
+echo "[shunt-os: ~${tok} tokens | lang=${l_tag} | backend=${backend}]" >&2

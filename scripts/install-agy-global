@@ -1,0 +1,21 @@
+#!/bin/bash
+# Install shunt-os globally for Antigravity (AGY) by symlinking this plugin
+# directory into ~/.gemini/config/plugins/shunt-os so its rules/AGENTS.md,
+# PreToolUse/PostToolUse hooks.json, and skills/ apply across every session.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PLUGIN_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+GLOBAL_CONFIG_DIR="${AGY_GLOBAL_CONFIG_DIR:-${HOME}/.gemini/config}"
+PLUGINS_DIR="${GLOBAL_CONFIG_DIR}/plugins"
+DEST_LINK="${PLUGINS_DIR}/shunt-os"
+
+mkdir -p "${PLUGINS_DIR}"
+
+if [[ -L "${DEST_LINK}" || -e "${DEST_LINK}" ]]; then
+  rm -rf "${DEST_LINK}"
+fi
+
+ln -s "${PLUGIN_DIR}" "${DEST_LINK}"
+echo "Installed shunt-os globally for AGY: ${DEST_LINK} -> ${PLUGIN_DIR}"

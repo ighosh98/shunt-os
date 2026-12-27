@@ -1,0 +1,15 @@
+# Google Python Style Guide configuration for Ruff
+line-length = 80
+indent-width = 4
+target-version = "py311"
+
+[lint]
+select = ["E", "W", "F", "I", "B", "UP", "D", "N"]
+ignore = ["D100", "D104"]
+
+[lint.pydocstyle]
+convention = "google"
+
+[format]
+quote-style = "double"
+indent-style = "space"

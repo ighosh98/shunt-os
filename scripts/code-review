@@ -1,18 +1,14 @@
 #!/bin/bash
 # Review source files against Google's official Markdown style guides
-# (https://github.com/google/styleguide, gh-pages branch) using a worker backend.
-#
-# Usage:
-#   code-review --paths file1.py [file2.py ...] [--lang python] [--refresh]
-#   code-review --paths file1.py --guide-file ./local-guide.md
-#   code-review --lang python --print-guide [--keep-prose | --raw-guide]
-#   code-review --list-langs
+# using a two-stage pipeline:
+#   Stage 1 (0 tokens): deterministic checks via scripts/style-check
+#   Stage 2 (worker):   semantic review against bundled Google .md style guide
 
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-. "$SCRIPT_DIR/lib/delegate.sh"
-. "$SCRIPT_DIR/lib/styleguide.sh"
+. "${SCRIPT_DIR}/lib/delegate.sh"
+. "${SCRIPT_DIR}/lib/styleguide.sh"
 
 MODE_NAME="code-reviewer"
 
@@ -23,91 +19,193 @@ keep_prose=0
 raw_guide=0
 print_guide=0
 list_langs=0
+deterministic_only=0
+no_deterministic=0
+fix=0
 paths=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --lang)        lang="$2"; shift 2 ;;
-    --guide-file)  guide_file="$2"; shift 2 ;;
-    --refresh)     refresh=1; shift ;;
-    --keep-prose)  keep_prose=1; shift ;;
-    --raw-guide)   raw_guide=1; shift ;;
-    --print-guide) print_guide=1; shift ;;
-    --list-langs)  list_langs=1; shift ;;
-    --paths)       shift; while [[ $# -gt 0 && ! "$1" =~ ^-- ]]; do paths+=("$1"); shift; done ;;
-    *)             shift ;;
+    --lang)
+      lang="$2"
+      shift 2
+      ;;
+    --guide-file)
+      guide_file="$2"
+      shift 2
+      ;;
+    --refresh)
+      refresh=1
+      shift
+      ;;
+    --keep-prose)
+      keep_prose=1
+      shift
+      ;;
+    --raw-guide)
+      raw_guide=1
+      shift
+      ;;
+    --print-guide)
+      print_guide=1
+      shift
+      ;;
+    --list-langs)
+      list_langs=1
+      shift
+      ;;
+    --deterministic-only)
+      deterministic_only=1
+      shift
+      ;;
+    --no-deterministic)
+      no_deterministic=1
+      shift
+      ;;
+    --fix)
+      fix=1
+      shift
+      ;;
+    --paths)
+      shift
+      while [[ $# -gt 0 && ! "$1" =~ ^-- ]]; do
+        paths+=("$1")
+        shift
+      done
+      ;;
+    *)
+      shift
+      ;;
   esac
 done
 
-if [ "$list_langs" -eq 1 ]; then
+if [[ "${list_langs}" -eq 1 ]]; then
   shunt_os_list_styleguide_langs
   exit 0
 fi
 
-# Resolve language from --lang or the first target file extension
 resolved_lang=""
-if [ -n "$lang" ]; then
-  resolved_lang=$(shunt_os_normalize_lang "$lang")
-  if [ -z "$resolved_lang" ]; then
-    echo "Error: unsupported language '$lang'. Run with --list-langs to see supported languages." >&2
+if [[ -n "${lang}" ]]; then
+  resolved_lang=$(shunt_os_normalize_lang "${lang}")
+  if [[ -z "${resolved_lang}" ]]; then
+    echo "Error: unsupported language '${lang}'. Try --list-langs." >&2
     exit 1
   fi
-elif [ "${#paths[@]}" -gt 0 ] && [ -z "$guide_file" ]; then
+elif [[ "${#paths[@]}" -gt 0 && -z "${guide_file}" ]]; then
   first_file="${paths[0]}"
   ext="${first_file##*.}"
-  resolved_lang=$(shunt_os_normalize_lang "$ext")
-  if [ -z "$resolved_lang" ]; then
-    echo "Error: could not infer Google style guide for '$first_file'. Pass --lang <lang> or --guide-file <path>." >&2
+  resolved_lang=$(shunt_os_normalize_lang "${ext}")
+  if [[ -z "${resolved_lang}" ]]; then
+    echo "Error: could not infer language for '${first_file}'." >&2
     exit 1
   fi
 fi
 
-if [ -z "$guide_file" ] && [ -z "$resolved_lang" ]; then
-  echo "Error: specify --lang <lang>, --paths <file...>, or --guide-file <path>." >&2
+if [[ "${print_guide}" -eq 1 ]]; then
+  if [[ -z "${guide_file}" && -z "${resolved_lang}" ]]; then
+    echo "Error: pass --lang or --guide-file with --print-guide." >&2
+    exit 1
+  fi
+  compact_guide=""
+  source_guide=""
+  shunt_os_prepare_styleguide \
+    "${SCRIPT_DIR}" "${resolved_lang}" "${guide_file}" \
+    "${refresh}" "${keep_prose}" "${raw_guide}" \
+    compact_guide source_guide || exit 1
+  cat "${compact_guide}"
+  exit 0
+fi
+
+if [[ "${#paths[@]}" -eq 0 ]]; then
+  echo "Error: --paths is required (or pass --print-guide / --list-langs)." >&2
+  exit 1
+fi
+
+for path in "${paths[@]}"; do
+  if [[ ! -f "${path}" || ! -r "${path}" ]]; then
+    echo "Error: file not found or unreadable: ${path}" >&2
+    exit 1
+  fi
+done
+
+# Stage 1: Deterministic per-language checks (0 tokens).
+det_out=""
+det_rc=0
+if [[ "${no_deterministic}" -eq 0 ]]; then
+  det_args=()
+  if [[ "${fix}" -eq 1 ]]; then
+    det_args+=(--fix)
+  fi
+  if [[ -n "${lang}" ]]; then
+    det_args+=(--lang "${resolved_lang}")
+  fi
+  det_args+=(--paths "${paths[@]}")
+  det_out=$(bash "${SCRIPT_DIR}/style-check" "${det_args[@]}" 2>/dev/null) \
+    || det_rc=$?
+fi
+
+if [[ "${deterministic_only}" -eq 1 ]]; then
+  if [[ -n "${det_out}" ]]; then
+    printf '%s\n' "${det_out}"
+  else
+    echo "- No deterministic Google style violations found."
+  fi
+  l_tag="${resolved_lang:-custom}"
+  echo "[shunt-os: 0 LLM tokens | lang=${l_tag} | mode=deterministic]" >&2
+  exit "${det_rc}"
+fi
+
+if [[ -z "${guide_file}" && -z "${resolved_lang}" ]]; then
+  echo "Error: specify --lang, --paths, or --guide-file." >&2
   exit 1
 fi
 
 compact_guide=""
 source_guide=""
-shunt_os_prepare_styleguide "$SCRIPT_DIR" "$resolved_lang" "$guide_file" "$refresh" "$keep_prose" "$raw_guide" compact_guide source_guide || exit 1
-
-if [ "$print_guide" -eq 1 ]; then
-  cat "$compact_guide"
-  exit 0
-fi
-
-if [ "${#paths[@]}" -eq 0 ]; then
-  echo "Error: --paths is required (or pass --print-guide)." >&2
-  exit 1
-fi
-
-for path in "${paths[@]}"; do
-  if [ ! -f "$path" ] || [ ! -r "$path" ]; then
-    echo "Error: file not found or unreadable: $path" >&2
-    exit 1
-  fi
-done
+shunt_os_prepare_styleguide \
+  "${SCRIPT_DIR}" "${resolved_lang}" "${guide_file}" \
+  "${refresh}" "${keep_prose}" "${raw_guide}" \
+  compact_guide source_guide || exit 1
 
 shunt_os_preflight || exit 1
 shunt_os_tmpfile message_file || exit 1
 
 {
-  printf '<styleguide lang="%s" source="%s">\n' "${resolved_lang:-custom}" "$source_guide"
-  cat "$compact_guide"
+  g_lang="${resolved_lang:-custom}"
+  printf '<styleguide lang="%s" source="%s">\n' "${g_lang}" "${source_guide}"
+  cat "${compact_guide}"
   printf '</styleguide>\n\n'
-} > "$message_file"
+} > "${message_file}"
+
+if [[ -n "${det_out}" ]]; then
+  {
+    printf '<deterministic_findings>\n%s\n</deterministic_findings>\n\n' \
+      "${det_out}"
+  } >> "${message_file}"
+fi
 
 for path in "${paths[@]}"; do
   {
-    printf '<file path="%s">\n' "$path"
-    awk '{printf "%4d: %s\n", NR, $0}' "$path"
+    printf '<file path="%s">\n' "${path}"
+    awk '{printf "%4d: %s\n", NR, $0}' "${path}"
     printf '</file>\n\n'
-  } >> "$message_file"
+  } >> "${message_file}"
 done
 
-printf 'Review the file(s) above against the provided Google style guide. Report only real violations.\n' >> "$message_file"
+{
+  printf 'Review the file(s) above against the provided Google style guide. '
+  printf 'Do not repeat issues in <deterministic_findings>; report only '
+  printf 'additional substantive violations.\n'
+} >> "${message_file}"
 
-shunt_os_invoke "$MODE_NAME" "$message_file" || exit 1
+if [[ -n "${det_out}" ]]; then
+  printf '%s\n' "${det_out}"
+fi
 
-char_count=$(wc -c < "$message_file" | tr -d ' ')
-echo "[shunt-os: ~$((char_count / 4)) input tokens (offloaded to worker) | lang=${resolved_lang:-custom} | backend=$(shunt_os_resolve_backend) | mode=$MODE_NAME]" >&2
+shunt_os_invoke "${MODE_NAME}" "${message_file}" || exit 1
+
+char_count=$(wc -c < "${message_file}" | tr -d ' ')
+backend=$(shunt_os_resolve_backend)
+tok=$((char_count / 4))
+l_tag="${resolved_lang:-custom}"
+echo "[shunt-os: ~${tok} tokens | lang=${l_tag} | backend=${backend}]" >&2

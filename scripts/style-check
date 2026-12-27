@@ -1,0 +1,173 @@
+#!/bin/bash
+# Zero-token deterministic Google Style Guide checker & auto-formatter.
+# Dispatches files to language-specific runners under tooling/<lang>/.
+
+set -u
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+TOOLING_DIR="${ROOT_DIR}/tooling"
+
+. "${SCRIPT_DIR}/lib/delegate.sh"
+. "${SCRIPT_DIR}/lib/styleguide.sh"
+
+lang_override=""
+fix=0
+doctor=0
+paths=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --lang)
+      lang_override="$2"
+      shift 2
+      ;;
+    --fix)
+      fix=1
+      shift
+      ;;
+    --doctor)
+      doctor=1
+      shift
+      ;;
+    --paths)
+      shift
+      while [[ $# -gt 0 && ! "$1" =~ ^-- ]]; do
+        paths+=("$1")
+        shift
+      done
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
+
+detect_tools() {
+  local found=()
+  local cmd
+  for cmd in "$@"; do
+    if command -v "${cmd}" >/dev/null 2>&1; then
+      found+=("${cmd}")
+    fi
+  done
+  if [[ "${#found[@]}" -eq 0 ]]; then
+    printf 'built-in only'
+  else
+    local IFS=,
+    printf 'built-in + %s' "${found[*]}"
+  fi
+}
+
+print_row() {
+  printf '%-12s %-18s %-34s %s\n' "$1" "$2" "$3" "$4"
+}
+
+if [[ "${doctor}" -eq 1 ]]; then
+  print_row "LANGUAGE" "TOOLING FOLDER" "ACTIVE DETERMINISTIC ENGINES" \
+    "OPTIONAL EXTERNAL TOOLS"
+  print_row "--------" "--------------" "----------------------------" \
+    "-----------------------"
+  print_row "python" "tooling/python" \
+    "$(detect_tools pyink ruff pylint)" "pyink, ruff, pylint"
+  print_row "cpp/objc" "tooling/cpp" \
+    "$(detect_tools clang-format cpplint)" "clang-format, cpplint"
+  print_row "ts/js" "tooling/ts-js" \
+    "$(detect_tools biome prettier)" "biome, prettier (gts)"
+  print_row "shell" "tooling/shell" \
+    "$(detect_tools bash shfmt shellcheck)" "shfmt, shellcheck"
+  print_row "go" "tooling/go" \
+    "$(detect_tools gofmt staticcheck)" "gofmt, staticcheck"
+  print_row "rust" "tooling/rust" \
+    "$(detect_tools rustfmt)" "rustfmt"
+  print_row "java" "tooling/java" \
+    "$(detect_tools google-java-format checkstyle)" \
+    "google-java-format, checkstyle"
+  print_row "markdown" "tooling/markdown" \
+    "$(detect_tools mdformat markdownlint)" "mdformat, markdownlint"
+  print_row "jsonc" "tooling/jsonc" "built-in (json/jsonc parser)" "—"
+  print_row "xml" "tooling/xml" "$(detect_tools xmllint)" "xmllint"
+  print_row "htmlcss" "tooling/htmlcss" "$(detect_tools prettier)" "prettier"
+  print_row "csharp" "tooling/csharp" "$(detect_tools dotnet)" "dotnet format"
+  print_row "verilog" "tooling/verilog" \
+    "$(detect_tools verible-verilog-lint verible-verilog-format)" "verible"
+  print_row "haskell" "tooling/other" \
+    "$(detect_tools fourmolu hlint)" "fourmolu, hlint"
+  print_row "vimscript" "tooling/other" "$(detect_tools vint)" "vint"
+  print_row "lisp/r" "tooling/other" "built-in" "—"
+  exit 0
+fi
+
+if [[ "${#paths[@]}" -eq 0 ]]; then
+  echo "Error: --paths is required (or pass --doctor)." >&2
+  exit 1
+fi
+
+run_for_file() {
+  local file="$1"
+  local lang="$2"
+  local runner=""
+  case "${lang}" in
+    python) runner="${TOOLING_DIR}/python/run.sh" ;;
+    cpp | objc) runner="${TOOLING_DIR}/cpp/run.sh" ;;
+    typescript | javascript) runner="${TOOLING_DIR}/ts-js/run.sh" ;;
+    shell) runner="${TOOLING_DIR}/shell/run.sh" ;;
+    go) runner="${TOOLING_DIR}/go/run.sh" ;;
+    rust) runner="${TOOLING_DIR}/rust/run.sh" ;;
+    java) runner="${TOOLING_DIR}/java/run.sh" ;;
+    markdown) runner="${TOOLING_DIR}/markdown/run.sh" ;;
+    jsonc) runner="${TOOLING_DIR}/jsonc/run.sh" ;;
+    xml) runner="${TOOLING_DIR}/xml/run.sh" ;;
+    htmlcss) runner="${TOOLING_DIR}/htmlcss/run.sh" ;;
+    csharp) runner="${TOOLING_DIR}/csharp/run.sh" ;;
+    verilog) runner="${TOOLING_DIR}/verilog/run.sh" ;;
+    haskell | lisp | r | vimscript)
+      if [[ "${fix}" -eq 1 ]]; then
+        bash "${TOOLING_DIR}/other/run.sh" "${lang}" --fix "${file}"
+      else
+        bash "${TOOLING_DIR}/other/run.sh" "${lang}" "${file}"
+      fi
+      return $?
+      ;;
+    *)
+      echo "Error: unsupported language '${lang}' for ${file}" >&2
+      return 1
+      ;;
+  esac
+
+  if [[ "${fix}" -eq 1 ]]; then
+    bash "${runner}" --fix "${file}"
+  else
+    bash "${runner}" "${file}"
+  fi
+}
+
+overall_status=0
+normalized_override=""
+if [[ -n "${lang_override}" ]]; then
+  normalized_override=$(shunt_os_normalize_lang "${lang_override}")
+  if [[ -z "${normalized_override}" ]]; then
+    echo "Error: unsupported language '${lang_override}'." >&2
+    exit 1
+  fi
+fi
+
+for path in "${paths[@]}"; do
+  if [[ ! -f "${path}" || ! -r "${path}" ]]; then
+    echo "Error: file not found or unreadable: ${path}" >&2
+    exit 1
+  fi
+  file_lang="${normalized_override}"
+  if [[ -z "${file_lang}" ]]; then
+    ext="${path##*.}"
+    file_lang=$(shunt_os_normalize_lang "${ext}")
+  fi
+  if [[ -z "${file_lang}" ]]; then
+    echo "Error: could not infer language for '${path}'. Pass --lang." >&2
+    overall_status=1
+    continue
+  fi
+  run_for_file "${path}" "${file_lang}" || overall_status=1
+done
+
+exit "${overall_status}"
